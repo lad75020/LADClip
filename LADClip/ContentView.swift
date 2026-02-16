@@ -9,14 +9,12 @@ import SwiftUI
 import SwiftData
 import AppKit
 import UniformTypeIdentifiers
+import Combine
 
 struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
-    @Query private var items: [Item]
-    
-    @State private var pasteboardChangeCount = NSPasteboard.general.changeCount
-    @State private var clipboardTimer: Timer?
-    @State private var lastAppPasteboardChangeCount: Int? = nil
+    @Query(sort: \Item.timestamp, order: .reverse) private var items: [Item]
+    @EnvironmentObject private var clipboardMonitor: ClipboardMonitor
 
     var body: some View {
         NavigationSplitView {
@@ -97,12 +95,10 @@ struct ContentView: View {
         } detail: {
             Text("Select an item")
         }
-        .onAppear { startClipboardMonitoring() }
-        .onDisappear { stopClipboardMonitoring() }
     }
 
     private func addItem() {
-        captureFromPasteboardIfAvailable()
+        clipboardMonitor.captureFromPasteboardIfAvailable()
     }
 
     private func deleteItems(offsets: IndexSet) {
@@ -110,94 +106,6 @@ struct ContentView: View {
             for index in offsets {
                 modelContext.delete(items[index])
             }
-        }
-    }
-    
-    private func startClipboardMonitoring() {
-        stopClipboardMonitoring()
-        pasteboardChangeCount = NSPasteboard.general.changeCount
-        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { _ in
-            let pb = NSPasteboard.general
-            let current = pb.changeCount
-            guard current != pasteboardChangeCount else { return }
-            // If the change came from our own copy action, skip capturing once.
-            if let last = lastAppPasteboardChangeCount, current == last {
-                pasteboardChangeCount = current
-                lastAppPasteboardChangeCount = nil
-                return
-            }
-            pasteboardChangeCount = current
-            captureFromPasteboardIfAvailable()
-        }
-        if let clipboardTimer {
-            RunLoop.main.add(clipboardTimer, forMode: .common)
-        }
-    }
-
-    private func stopClipboardMonitoring() {
-        clipboardTimer?.invalidate()
-        clipboardTimer = nil
-    }
-
-    private func addItemFromPasteboard() {
-        captureFromPasteboardIfAvailable()
-    }
-
-    private func captureFromPasteboardIfAvailable() {
-        let pb = NSPasteboard.general
-        var capturedText: String?
-        var capturedImageData: Data?
-
-        // 1) Prefer image file URLs on the pasteboard (actual image content)
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] {
-            if let imageURL = urls.first(where: { url in
-                if let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType {
-                    return type.conforms(to: .image)
-                }
-                return UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            }) {
-                if let data = try? Data(contentsOf: imageURL) {
-                    capturedImageData = data
-                }
-            }
-        }
-
-        // 2) If no image via URL, try raw image data types directly from the pasteboard
-        if capturedImageData == nil {
-            let imageUTIs: [UTType] = [.png, .tiff, .jpeg, .gif, .bmp, .heic, .heif]
-            for uti in imageUTIs {
-                let pbType = NSPasteboard.PasteboardType(uti.identifier)
-                if let data = pb.data(forType: pbType) {
-                    capturedImageData = data
-                    break
-                }
-            }
-        }
-
-        // 3) If still no image, try reading NSImage objects (can be file icons in Finder copies)
-        if capturedImageData == nil {
-            if let images = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage], let image = images.first {
-                if let tiffData = image.tiffRepresentation {
-                    capturedImageData = tiffData
-                }
-            }
-        }
-
-        // 4) Only fall back to plain text if no image was captured
-        if capturedImageData == nil {
-            if let text = pb.string(forType: .string) {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    capturedText = trimmed
-                }
-            }
-        }
-
-        guard capturedText != nil || capturedImageData != nil else { return }
-
-        withAnimation {
-            let newItem = Item(timestamp: Date(), text: capturedText, imageData: capturedImageData)
-            modelContext.insert(newItem)
         }
     }
 
@@ -213,7 +121,7 @@ struct ContentView: View {
         }
         if writers.isEmpty { return }
         pb.writeObjects(writers)
-        lastAppPasteboardChangeCount = pb.changeCount
+        clipboardMonitor.markAppPasteboardWrite()
     }
 
     private func deleteItem(_ item: Item) {
@@ -224,7 +132,15 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
+    // In-memory model container for previews
+    let schema = Schema([Item.self])
+    let configuration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+    let container = try! ModelContainer(for: schema, configurations: [configuration])
+
+    // Provide a ClipboardMonitor so @EnvironmentObject is satisfied
+    let monitor = ClipboardMonitor(container: container)
+    return ContentView()
+        .environmentObject(monitor)
+        .modelContainer(container)
 }
 

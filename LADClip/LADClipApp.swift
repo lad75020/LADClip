@@ -7,6 +7,7 @@
 
 import SwiftUI
 import SwiftData
+import AppKit
 
 @main
 struct LADClipApp: App {
@@ -22,10 +23,36 @@ struct LADClipApp: App {
             fatalError("Could not create ModelContainer: \(error)")
         }
     }()
+    
+    @StateObject private var clipboardMonitor: ClipboardMonitor
+    
+    init() {
+        let container = sharedModelContainer
+        _clipboardMonitor = StateObject(wrappedValue: ClipboardMonitor(container: container))
+    }
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
+        MenuBarExtra("LADClip", systemImage: "clipboard") {
+            VStack(alignment: .leading, spacing: 8) {
+                ContentView()
+                    .environmentObject(clipboardMonitor)
+                    .frame(minWidth: 320, minHeight: 420)
+                    .onAppear {
+                        NSApp.setActivationPolicy(.accessory)
+                    }
+
+                Divider()
+
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    Label("Quit LADClip", systemImage: "power")
+                }
+                .buttonStyle(.borderless)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+            }
+            .modelContainer(sharedModelContainer)
         }
         .modelContainer(sharedModelContainer)
     }
